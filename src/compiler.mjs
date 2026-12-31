@@ -1,13 +1,15 @@
 /**
- * OpenAPI-MCP-Forge v1.1 Core Compiler
+ * OpenAPI-MCP-Forge v2.0 Core Compiler
  * Pure zero-dependency ES module (works identically in Node 20+ and modern browsers).
  * - Parses OpenAPI 3.0/3.1 (and basic Swagger 2.0) in JSON OR YAML
- * - Audits Agent-Readiness (0 to 100 score across 5 deterministic engineering checks)
- * - Estimates LLM prompt token footprint for selected tools
- * - Generates runnable TypeScript MCP server (@modelcontextprotocol/sdk + zod)
- *   with modern MCP tool annotations (readOnlyHint, destructiveHint, idempotentHint)
- *   and an included test/smoke.test.mjs
- * - Packages the entire file map into a valid .zip archive in memory (CRC32 + store)
+ * - Deep cycle-safe $ref, allOf, oneOf/anyOf, nested object & typed array schema resolver
+ * - Deterministic 0 to 100 Agent-Readiness Audit + Markdown PR report
+ * - LLM prompt token estimator
+ * - Dual-transport TypeScript MCP server emitter (stdio + Streamable HTTP)
+ *   with retries, timeouts, Basic/Bearer/OAuth2/API-key (header or query) auth,
+ *   modern tool annotations, and LLM-recoverable isError responses
+ * - Interactive dry-run simulator (tools/list schema, tools/call JSON-RPC 2.0, curl)
+ * - 11-file production .zip export (Dockerfile, CI workflow, VS Code/Cursor/Claude configs)
  */
 
 const HTTP_METHODS = ["get", "post", "put", "patch", "delete", "head", "options"];
@@ -73,7 +75,7 @@ export function parseYaml(input) {
 
   let pos = 0;
 
-  function parseBlock(minIndent) {
+  function parseBlock() {
     if (pos >= lines.length) return null;
     if (lines[pos].text.startsWith("- ") || lines[pos].text === "-") {
       return parseSeq(lines[pos].indent);
@@ -87,11 +89,7 @@ export function parseYaml(input) {
       const rest = lines[pos].text.slice(1).trim();
       pos++;
       if (!rest) {
-        if (pos < lines.length && lines[pos].indent > seqIndent) {
-          arr.push(parseBlock(lines[pos].indent));
-        } else {
-          arr.push(null);
-        }
+        arr.push(pos < lines.length && lines[pos].indent > seqIndent ? parseBlock() : null);
       } else {
         const kvIdx = rest.indexOf(":");
         const isInlineMap = kvIdx > 0 && !rest.startsWith('"') && !rest.startsWith("'") && !rest.startsWith("{") && !rest.startsWith("[") && (rest[kvIdx + 1] === " " || kvIdx === rest.length - 1);
@@ -100,12 +98,11 @@ export function parseYaml(input) {
           const k = rest.slice(0, kvIdx).trim().replace(/^["']|["']$/g, "");
           const vRaw = rest.slice(kvIdx + 1).trim();
           if (vRaw) obj[k] = parseYamlScalar(vRaw);
-          else if (pos < lines.length && lines[pos].indent > seqIndent) obj[k] = parseBlock(lines[pos].indent);
+          else if (pos < lines.length && lines[pos].indent > seqIndent) obj[k] = parseBlock();
           else obj[k] = null;
 
           if (pos < lines.length && lines[pos].indent > seqIndent) {
-            const extra = parseMap(lines[pos].indent);
-            Object.assign(obj, extra);
+            Object.assign(obj, parseMap(lines[pos].indent));
           }
           arr.push(obj);
         } else {
@@ -120,7 +117,6 @@ export function parseYaml(input) {
     const obj = {};
     while (pos < lines.length && lines[pos].indent === mapIndent && !lines[pos].text.startsWith("- ")) {
       const line = lines[pos].text;
-      // Find colon outside quotes
       let colon = -1;
       let inS = false;
       let inD = false;
@@ -133,10 +129,7 @@ export function parseYaml(input) {
           break;
         }
       }
-      if (colon === -1) {
-        pos++;
-        continue;
-      }
+      if (colon === -1) { pos++; continue; }
       const key = line.slice(0, colon).trim().replace(/^["']|["']$/g, "");
       const rest = line.slice(colon + 1).trim();
       pos++;
@@ -151,7 +144,7 @@ export function parseYaml(input) {
             }
             obj[key] = buf.join(rest === ">" ? " " : "\n");
           } else {
-            obj[key] = parseBlock(lines[pos].indent);
+            obj[key] = parseBlock();
           }
         } else {
           obj[key] = null;
@@ -163,10 +156,10 @@ export function parseYaml(input) {
     return obj;
   }
 
-  return parseBlock(lines[0].indent);
+  return parseBlock();
 }
 
-/* ---------------- OpenAPI 3.0 / 3.1 / Swagger 2.0 Parser ---------------- */
+/* ---------------- Cycle-Safe Deep Schema Resolver ---------------- */
 
 export function slugify(input) {
   return String(input || "api-mcp-server")
@@ -186,22 +179,119 @@ function toSafeIdentifier(input, fallback = "tool") {
   return /^[0-9]/.test(cleaned) ? `op_${cleaned}` : cleaned;
 }
 
-function resolveRef(root, maybeRef) {
-  if (!maybeRef || typeof maybeRef !== "object" || typeof maybeRef.$ref !== "string") {
-    return maybeRef;
-  }
-  const ref = maybeRef.$ref;
-  if (!ref.startsWith("#/")) return maybeRef;
+function lookupPointer(root, ref) {
+  if (typeof ref !== "string" || !ref.startsWith("#/")) return null;
   const parts = ref.slice(2).split("/").map((p) => p.replace(/~1/g, "/").replace(/~0/g, "~"));
   let cur = root;
   for (const part of parts) {
     if (cur && Object.prototype.hasOwnProperty.call(cur, part)) {
       cur = cur[part];
     } else {
-      return maybeRef;
+      return null;
     }
   }
   return cur;
+}
+
+function resolveRef(root, maybeRef) {
+  if (!maybeRef || typeof maybeRef !== "object" || typeof maybeRef.$ref !== "string") {
+    return maybeRef;
+  }
+  return lookupPointer(root, maybeRef.$ref) || maybeRef;
+}
+
+export function resolveSchema(root, raw, seen = new Set(), depth = 0) {
+  if (!raw || typeof raw !== "object") return { type: "string" };
+  if (depth > 8) return { type: "object", description: String(raw.description || "Max schema depth reached") };
+
+  if (typeof raw.$ref === "string") {
+    if (seen.has(raw.$ref)) {
+      return { type: "object", _cyclic: true, description: `Recursive reference (${raw.$ref.split("/").pop()})` };
+    }
+    const target = lookupPointer(root, raw.$ref);
+    if (!target || typeof target !== "object") {
+      return { type: "object", description: `Unresolved ref (${raw.$ref})` };
+    }
+    const nextSeen = new Set(seen);
+    nextSeen.add(raw.$ref);
+    const resolved = resolveSchema(root, target, nextSeen, depth + 1);
+    return {
+      ...resolved,
+      ...(raw.description ? { description: raw.description } : {}),
+    };
+  }
+
+  if (Array.isArray(raw.allOf) && raw.allOf.length > 0) {
+    const merged = { type: "object", properties: {}, required: [] };
+    if (raw.description) merged.description = raw.description;
+    for (const part of raw.allOf) {
+      const rp = resolveSchema(root, part, seen, depth + 1);
+      if (rp.properties && typeof rp.properties === "object") {
+        Object.assign(merged.properties, rp.properties);
+      }
+      if (Array.isArray(rp.required)) {
+        for (const r of rp.required) {
+          if (!merged.required.includes(r)) merged.required.push(r);
+        }
+      }
+      if (!merged.description && rp.description) merged.description = rp.description;
+    }
+    if (raw.properties && typeof raw.properties === "object") {
+      for (const [k, v] of Object.entries(raw.properties)) {
+        merged.properties[k] = resolveSchema(root, v, seen, depth + 1);
+      }
+    }
+    if (Array.isArray(raw.required)) {
+      for (const r of raw.required) {
+        if (!merged.required.includes(r)) merged.required.push(r);
+      }
+    }
+    return merged;
+  }
+
+  if (Array.isArray(raw.oneOf) && raw.oneOf.length > 0) {
+    return {
+      oneOf: raw.oneOf.map((v) => resolveSchema(root, v, seen, depth + 1)),
+      description: String(raw.description || ""),
+      default: raw.default,
+    };
+  }
+
+  if (Array.isArray(raw.anyOf) && raw.anyOf.length > 0) {
+    return {
+      anyOf: raw.anyOf.map((v) => resolveSchema(root, v, seen, depth + 1)),
+      description: String(raw.description || ""),
+      default: raw.default,
+    };
+  }
+
+  const normType = Array.isArray(raw.type)
+    ? raw.type.find((t) => t !== "null") || "string"
+    : raw.type || (raw.properties ? "object" : raw.items ? "array" : "string");
+
+  const out = {
+    type: normType,
+    description: raw.description ? String(raw.description) : "",
+  };
+  if (Array.isArray(raw.enum)) out.enum = raw.enum;
+  if (raw.default !== undefined) out.default = raw.default;
+  if (raw.format) out.format = String(raw.format);
+  if (typeof raw.minLength === "number") out.minLength = raw.minLength;
+  if (typeof raw.maxLength === "number") out.maxLength = raw.maxLength;
+  if (typeof raw.minimum === "number") out.minimum = raw.minimum;
+  if (typeof raw.maximum === "number") out.maximum = raw.maximum;
+
+  if (normType === "array" && raw.items) {
+    out.items = resolveSchema(root, raw.items, seen, depth + 1);
+  }
+  if (normType === "object" && raw.properties && typeof raw.properties === "object") {
+    out.properties = {};
+    for (const [k, v] of Object.entries(raw.properties)) {
+      out.properties[k] = resolveSchema(root, v, seen, depth + 1);
+    }
+    if (Array.isArray(raw.required)) out.required = [...raw.required];
+  }
+  return out;
 }
 
 function extractBodySchema(root, operation) {
@@ -210,14 +300,14 @@ function extractBodySchema(root, operation) {
     const content = rb && rb.content ? rb.content : {};
     const jsonEntry = content["application/json"] || Object.values(content)[0];
     if (jsonEntry && jsonEntry.schema) {
-      return resolveRef(root, jsonEntry.schema);
+      return resolveSchema(root, jsonEntry.schema);
     }
   }
   const bodyParam = (operation.parameters || []).find((p) => {
     const rp = resolveRef(root, p);
     return rp && rp.in === "body" && rp.schema;
   });
-  return bodyParam ? resolveRef(root, resolveRef(root, bodyParam).schema) : null;
+  return bodyParam ? resolveSchema(root, resolveRef(root, bodyParam).schema) : null;
 }
 
 function detectAuth(root) {
@@ -227,21 +317,34 @@ function detectAuth(root) {
     return {
       name,
       type: s.type || "unknown",
-      scheme: s.scheme || "",
+      scheme: s.scheme ? String(s.scheme).toLowerCase() : "",
       in: s.in || "header",
       headerName: s.name || "Authorization",
       description: s.description || "",
     };
   });
-  const bearer = entries.find((e) => e.type === "http" && String(e.scheme).toLowerCase() === "bearer");
+  const bearer = entries.find((e) => e.type === "http" && e.scheme === "bearer");
+  const basic = entries.find((e) => e.type === "http" && e.scheme === "basic");
   const apiKey = entries.find((e) => e.type === "apiKey");
   const oauth2 = entries.find((e) => e.type === "oauth2");
+  const primary = bearer
+    ? "bearer"
+    : basic
+    ? "basic"
+    : apiKey
+    ? "apiKey"
+    : oauth2
+    ? "oauth2"
+    : entries.length
+    ? entries[0].type
+    : "none";
+
   return {
     schemes: entries,
-    primary: bearer ? "bearer" : apiKey ? "apiKey" : oauth2 ? "oauth2" : entries.length ? entries[0].type : "none",
+    primary,
     headerName: apiKey ? apiKey.headerName : "Authorization",
     in: apiKey ? apiKey.in : "header",
-    envVar: bearer || oauth2 ? "API_TOKEN" : apiKey ? "API_KEY" : "API_KEY",
+    envVar: bearer || oauth2 ? "API_TOKEN" : basic ? "API_BASIC_AUTH" : "API_KEY",
   };
 }
 
@@ -250,11 +353,7 @@ export function parseOpenApiSpec(input) {
   if (typeof input === "string") {
     const trimmed = input.trim();
     if (!trimmed) throw new Error("Paste an OpenAPI JSON or YAML specification.");
-    if (trimmed.startsWith("{")) {
-      root = JSON.parse(trimmed);
-    } else {
-      root = parseYaml(trimmed);
-    }
+    root = trimmed.startsWith("{") ? JSON.parse(trimmed) : parseYaml(trimmed);
   } else {
     root = input;
   }
@@ -279,8 +378,7 @@ export function parseOpenApiSpec(input) {
     baseUrl = String(root.servers[0].url).replace(/\/+$/, "");
   } else if (root.host) {
     const scheme = (Array.isArray(root.schemes) && root.schemes[0]) || "https";
-    const bp = root.basePath || "";
-    baseUrl = `${scheme}://${root.host}${bp}`.replace(/\/+$/, "");
+    baseUrl = `${scheme}://${root.host}${root.basePath || ""}`.replace(/\/+$/, "");
   }
   if (!baseUrl) baseUrl = "https://api.example.com";
 
@@ -313,28 +411,29 @@ export function parseOpenApiSpec(input) {
       const bodyFields = [];
       if (bodySchema && bodySchema.type === "object" && bodySchema.properties) {
         const reqSet = new Set(Array.isArray(bodySchema.required) ? bodySchema.required : []);
-        for (const [fname, fraw] of Object.entries(bodySchema.properties)) {
-          const fs = resolveRef(root, fraw) || {};
+        for (const [fname, fs] of Object.entries(bodySchema.properties)) {
           bodyFields.push({
             name: fname,
             in: "body",
             required: reqSet.has(fname),
-            type: Array.isArray(fs.type) ? fs.type[0] : (fs.type || "string"),
+            type: fs.type || (fs.oneOf ? "union" : fs.anyOf ? "union" : "string"),
             enumValues: Array.isArray(fs.enum) ? fs.enum : null,
             description: String(fs.description || ""),
+            schema: fs,
           });
         }
       }
 
       const normParams = allParams.map((p) => {
-        const s = resolveRef(root, p.schema) || p;
+        const s = resolveSchema(root, p.schema || p);
         return {
           name: String(p.name),
           in: String(p.in),
           required: Boolean(p.required || p.in === "path"),
-          type: Array.isArray(s.type) ? s.type[0] : (s.type || "string"),
+          type: s.type || "string",
           enumValues: Array.isArray(s.enum) ? s.enum : null,
           description: String(p.description || s.description || ""),
+          schema: s,
         };
       });
 
@@ -376,15 +475,12 @@ export function parseOpenApiSpec(input) {
   };
 }
 
-/**
- * Estimate LLM prompt token cost of exposing these MCP tools.
- */
 export function estimateToolTokens(operations) {
   let chars = 0;
   for (const op of operations) {
-    chars += op.toolName.length + op.description.length + 120;
+    chars += op.toolName.length + op.description.length + 140;
     for (const f of [...op.parameters, ...op.bodyFields]) {
-      chars += f.name.length + f.description.length + (f.enumValues ? f.enumValues.join(",").length : 0) + 32;
+      chars += f.name.length + f.description.length + JSON.stringify(f.schema || {}).length * 0.4 + 28;
     }
   }
   const tokens = Math.round(chars / 4);
@@ -394,9 +490,6 @@ export function estimateToolTokens(operations) {
   };
 }
 
-/**
- * Deterministic 0 to 100 Agent-Readiness Audit across 5 engineering dimensions.
- */
 export function auditAgentReadiness(parsed) {
   const ops = parsed.operations;
   const total = ops.length || 1;
@@ -423,7 +516,7 @@ export function auditAgentReadiness(parsed) {
   let authPts = 8;
   let authDetail = "No securityScheme declared";
   if (parsed.auth.schemes.length > 0) {
-    if (parsed.auth.primary === "bearer" || parsed.auth.primary === "oauth2") {
+    if (["bearer", "oauth2", "basic"].includes(parsed.auth.primary)) {
       authPts = 20;
       authDetail = `${parsed.auth.primary.toUpperCase()} security scheme defined`;
     } else if (parsed.auth.primary === "apiKey") {
@@ -434,7 +527,7 @@ export function auditAgentReadiness(parsed) {
       authDetail = `Scheme type: ${parsed.auth.primary}`;
     }
   } else {
-    issues.push("No components.securitySchemes declared. Clarify Bearer or API key authentication for MCP clients.");
+    issues.push("No components.securitySchemes declared. Clarify Bearer, Basic, or API key auth for MCP clients.");
   }
   checks.push({ id: "auth", label: "Authentication scheme clarity", score: authPts, max: 20, detail: authDetail });
 
@@ -461,7 +554,6 @@ export function auditAgentReadiness(parsed) {
 
   const totalScore = checks.reduce((sum, c) => sum + c.score, 0);
   const grade = totalScore >= 85 ? "Production Ready" : totalScore >= 65 ? "Needs Polish" : "High Agent Friction";
-
   return { score: totalScore, grade, checks, issues };
 }
 
@@ -485,33 +577,201 @@ ${rows}
 ### Recommended Fixes
 ${fixes}
 
-*Generated by [OpenAPI-MCP-Forge](https://savit-eacc.github.io/openapi-mcp-forge/)*
+*Generated by [OpenAPI-MCP-Forge v2.0](https://savit-eacc.github.io/openapi-mcp-forge/)*
 `;
 }
 
-function zodExpr(field) {
+/* ---------------- Deep Recursive Zod Emitter ---------------- */
+
+export function schemaToZod(schema, depth = 0, options = {}) {
+  const s = schema && typeof schema === "object" ? schema : { type: "string" };
   let base;
-  if (field.enumValues && field.enumValues.length > 0 && field.enumValues.every((v) => typeof v === "string")) {
-    const vals = field.enumValues.map((v) => JSON.stringify(v)).join(", ");
-    base = `z.enum([${vals}])`;
-  } else if (field.type === "integer") {
+
+  if (depth > 4 || s._cyclic) {
+    base = "z.record(z.any())";
+  } else if (Array.isArray(s.oneOf) && s.oneOf.length > 0) {
+    const members = s.oneOf.map((sub) => schemaToZod(sub, depth + 1, { omitOptional: true }));
+    base = members.length === 1 ? members[0] : `z.union([${members.join(", ")}])`;
+  } else if (Array.isArray(s.anyOf) && s.anyOf.length > 0) {
+    const members = s.anyOf.map((sub) => schemaToZod(sub, depth + 1, { omitOptional: true }));
+    base = members.length === 1 ? members[0] : `z.union([${members.join(", ")}])`;
+  } else if (Array.isArray(s.enum) && s.enum.length > 0 && s.enum.every((v) => typeof v === "string")) {
+    base = `z.enum([${s.enum.map((v) => JSON.stringify(v)).join(", ")}])`;
+  } else if (s.type === "integer") {
     base = "z.number().int()";
-  } else if (field.type === "number") {
+    if (typeof s.minimum === "number") base += `.min(${s.minimum})`;
+    if (typeof s.maximum === "number") base += `.max(${s.maximum})`;
+  } else if (s.type === "number") {
     base = "z.number()";
-  } else if (field.type === "boolean") {
+    if (typeof s.minimum === "number") base += `.min(${s.minimum})`;
+    if (typeof s.maximum === "number") base += `.max(${s.maximum})`;
+  } else if (s.type === "boolean") {
     base = "z.boolean()";
-  } else if (field.type === "array") {
-    base = "z.array(z.any())";
-  } else if (field.type === "object") {
+  } else if (s.type === "array") {
+    base = s.items
+      ? `z.array(${schemaToZod(s.items, depth + 1, { omitOptional: true })})`
+      : "z.array(z.any())";
+  } else if (s.type === "object" && s.properties && Object.keys(s.properties).length > 0) {
+    const reqSet = new Set(Array.isArray(s.required) ? s.required : []);
+    const entries = Object.entries(s.properties).map(([k, v]) => {
+      let expr = schemaToZod(v, depth + 1, { omitOptional: true });
+      if (!reqSet.has(k)) expr += ".optional()";
+      return `${JSON.stringify(k)}: ${expr}`;
+    });
+    base = `z.object({ ${entries.join(", ")} })`;
+  } else if (s.type === "object") {
     base = "z.record(z.any())";
   } else {
     base = "z.string()";
+    if (s.format === "email") base += ".email()";
+    else if (s.format === "uuid") base += ".uuid()";
+    else if (s.format === "uri" || s.format === "url") base += ".url()";
+    else if (s.format === "date-time") base += ".datetime()";
+    if (typeof s.minLength === "number") base += `.min(${s.minLength})`;
+    if (typeof s.maxLength === "number") base += `.max(${s.maxLength})`;
   }
-  const desc = field.description ? field.description.replace(/\s+/g, " ").trim() : "";
-  if (desc) base += `.describe(${JSON.stringify(desc)})`;
-  if (!field.required) base += ".optional()";
+
+  if (s.default !== undefined) {
+    base += `.default(${JSON.stringify(s.default)})`;
+  }
+  const desc = s.description ? String(s.description).replace(/\s+/g, " ").trim() : "";
+  if (desc && !options.skipDescribe) {
+    base += `.describe(${JSON.stringify(desc)})`;
+  }
   return base;
 }
+
+function fieldToZod(field) {
+  const schema = field.schema
+    ? { ...field.schema, ...(field.description ? { description: field.description } : {}) }
+    : { type: field.type || "string", enum: field.enumValues, description: field.description };
+  let expr = schemaToZod(schema, 0);
+  if (!field.required && schema.default === undefined) expr += ".optional()";
+  return expr;
+}
+
+/* ---------------- Interactive Dry-Run Simulator ---------------- */
+
+function getUniqueFields(op) {
+  const seen = new Set();
+  return [...op.parameters, ...op.bodyFields].filter((f) => {
+    if (seen.has(f.name)) return false;
+    seen.add(f.name);
+    return true;
+  });
+}
+
+function cleanJsonSchema(s) {
+  if (!s || typeof s !== "object") return { type: "string" };
+  if (s._cyclic) return { type: "object", description: s.description };
+  if (s.oneOf) return { oneOf: s.oneOf.map(cleanJsonSchema), ...(s.description ? { description: s.description } : {}) };
+  if (s.anyOf) return { anyOf: s.anyOf.map(cleanJsonSchema), ...(s.description ? { description: s.description } : {}) };
+  const out = { type: s.type || "string" };
+  if (s.description) out.description = s.description;
+  if (s.enum) out.enum = s.enum;
+  if (s.format) out.format = s.format;
+  if (s.default !== undefined) out.default = s.default;
+  if (s.items) out.items = cleanJsonSchema(s.items);
+  if (s.properties) {
+    out.properties = {};
+    for (const [k, v] of Object.entries(s.properties)) out.properties[k] = cleanJsonSchema(v);
+    if (s.required && s.required.length) out.required = s.required;
+  }
+  return out;
+}
+
+export function buildToolDryRun(parsed, op, sampleArgs = {}) {
+  const uniqueFields = getUniqueFields(op);
+  const properties = {};
+  const required = [];
+  const validationErrors = [];
+  const argsOut = {};
+
+  for (const f of uniqueFields) {
+    properties[f.name] = cleanJsonSchema(f.schema || { type: f.type, enum: f.enumValues, description: f.description });
+    if (f.required) required.push(f.name);
+    const val = sampleArgs[f.name];
+    if (val === undefined || val === "") {
+      if (f.required) validationErrors.push(`Missing required parameter: ${f.name}`);
+    } else {
+      if (f.type === "integer" || f.type === "number") {
+        const num = Number(val);
+        if (!Number.isFinite(num)) validationErrors.push(`${f.name} must be a valid ${f.type}.`);
+        else argsOut[f.name] = num;
+      } else if (f.type === "boolean") {
+        argsOut[f.name] = val === true || val === "true";
+      } else if (f.type === "object" || f.type === "array") {
+        if (typeof val === "string") {
+          try { argsOut[f.name] = JSON.parse(val); } catch { validationErrors.push(`${f.name} must be valid JSON.`); }
+        } else {
+          argsOut[f.name] = val;
+        }
+      } else {
+        argsOut[f.name] = String(val);
+      }
+    }
+  }
+
+  let pathResolved = op.path;
+  for (const p of op.parameters.filter((x) => x.in === "path")) {
+    pathResolved = pathResolved.replace(`{${p.name}}`, encodeURIComponent(String(argsOut[p.name] ?? `{${p.name}}`)));
+  }
+
+  const targetUrl = new URL(`${parsed.baseUrl}${pathResolved}`);
+  for (const q of op.parameters.filter((x) => x.in === "query")) {
+    if (argsOut[q.name] !== undefined) targetUrl.searchParams.set(q.name, String(argsOut[q.name]));
+  }
+  if (parsed.auth.primary === "apiKey" && parsed.auth.in === "query") {
+    targetUrl.searchParams.set(parsed.auth.headerName, `$${parsed.auth.envVar}`);
+  }
+
+  const headers = ["-H 'Accept: application/json'"];
+  if (parsed.auth.primary === "apiKey" && parsed.auth.in === "header") {
+    headers.push(`-H '${parsed.auth.headerName}: $${parsed.auth.envVar}'`);
+  } else if (parsed.auth.primary === "basic") {
+    headers.push(`-H 'Authorization: Basic $${parsed.auth.envVar}'`);
+  } else if (parsed.auth.primary === "bearer" || parsed.auth.primary === "oauth2") {
+    headers.push(`-H 'Authorization: Bearer $${parsed.auth.envVar}'`);
+  }
+  for (const h of op.parameters.filter((x) => x.in === "header")) {
+    if (argsOut[h.name] !== undefined) headers.push(`-H '${h.name}: ${argsOut[h.name]}'`);
+  }
+
+  const bodyPayload = {};
+  for (const b of op.bodyFields) {
+    if (argsOut[b.name] !== undefined) bodyPayload[b.name] = argsOut[b.name];
+  }
+  const hasPayload = ["POST", "PUT", "PATCH"].includes(op.method) && Object.keys(bodyPayload).length > 0;
+  if (hasPayload) headers.push("-H 'Content-Type: application/json'");
+
+  const curlParts = [`curl -X ${op.method} '${targetUrl.toString()}'`, ...headers];
+  if (hasPayload) curlParts.push(`-d '${JSON.stringify(bodyPayload)}'`);
+
+  return {
+    mcpToolSchema: {
+      name: op.toolName,
+      description: op.destructive ? `[DESTRUCTIVE] ${op.description}` : op.description,
+      inputSchema: { type: "object", properties, required },
+      annotations: {
+        readOnlyHint: op.readOnly,
+        destructiveHint: op.destructive,
+        idempotentHint: op.idempotent,
+        openWorldHint: true,
+      },
+    },
+    jsonRpcRequest: {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: op.toolName, arguments: argsOut },
+    },
+    targetUrl: targetUrl.toString(),
+    curlCommand: curlParts.join(" \\\n  "),
+    validationErrors,
+  };
+}
+
+/* ---------------- Dual-Transport MCP Project Emitter ---------------- */
 
 function filterOperations(parsed, options) {
   if (Array.isArray(options.selectedToolNames) && options.selectedToolNames.length > 0) {
@@ -523,24 +783,19 @@ function filterOperations(parsed, options) {
 
 function generateIndexTs(parsed, selectedOps, options = {}) {
   const pkgName = options.packageName || `${parsed.slug}-mcp-server`;
+  const transport = options.transport === "stdio" ? "stdio" : "dual";
   const baseUrlEnv = `${parsed.slug.replace(/-/g, "_").toUpperCase()}_BASE_URL`;
   const authEnv = parsed.auth.envVar;
 
   const toolBlocks = selectedOps.map((op) => {
-    const fields = [...op.parameters, ...op.bodyFields];
-    const seenNames = new Set();
-    const uniqueFields = fields.filter((f) => {
-      if (seenNames.has(f.name)) return false;
-      seenNames.add(f.name);
-      return true;
-    });
-
+    const uniqueFields = getUniqueFields(op);
     const schemaLines = uniqueFields
-      .map((f) => `    ${JSON.stringify(f.name)}: ${zodExpr(f)},`)
+      .map((f) => `    ${JSON.stringify(f.name)}: ${fieldToZod(f)},`)
       .join("\n");
 
     const pathParams = op.parameters.filter((p) => p.in === "path");
     const queryParams = op.parameters.filter((p) => p.in === "query");
+    const headerParams = op.parameters.filter((p) => p.in === "header");
     const bodyNames = op.bodyFields.map((b) => b.name);
 
     const pathBuild = pathParams.reduce(
@@ -549,91 +804,181 @@ function generateIndexTs(parsed, selectedOps, options = {}) {
     );
 
     const queryLines = queryParams
-      .map((p) => `    if (args[${JSON.stringify(p.name)}] !== undefined) url.searchParams.set(${JSON.stringify(p.name)}, String(args[${JSON.stringify(p.name)}]));`)
+      .map((p) => `      if (args[${JSON.stringify(p.name)}] !== undefined) url.searchParams.set(${JSON.stringify(p.name)}, String(args[${JSON.stringify(p.name)}]));`)
       .join("\n");
+    const extraHeaderLines = headerParams.length > 0
+      ? `      const extraHeaders: Record<string, string> = {};\n` +
+        headerParams.map((h) => `      if (args[${JSON.stringify(h.name)}] !== undefined) extraHeaders[${JSON.stringify(h.name)}] = String(args[${JSON.stringify(h.name)}]);`).join("\n")
+      : `      const extraHeaders: Record<string, string> = {};`;
 
     const hasBody = ["POST", "PUT", "PATCH"].includes(op.method) && (bodyNames.length > 0 || op.hasBodySchema);
     const bodySnippet = bodyNames.length > 0
-      ? `    const payload: Record<string, unknown> = {};\n` +
-        bodyNames.map((n) => `    if (args[${JSON.stringify(n)}] !== undefined) payload[${JSON.stringify(n)}] = args[${JSON.stringify(n)}];`).join("\n") +
-        `\n    const res = await apiRequest(${JSON.stringify(op.method)}, url, payload);`
+      ? `      const payload: Record<string, unknown> = {};\n` +
+        bodyNames.map((n) => `      if (args[${JSON.stringify(n)}] !== undefined) payload[${JSON.stringify(n)}] = args[${JSON.stringify(n)}];`).join("\n") +
+        `\n      const res = await apiRequest(${JSON.stringify(op.method)}, url, payload, extraHeaders, ${op.idempotent});`
       : hasBody
-      ? `    const res = await apiRequest(${JSON.stringify(op.method)}, url, args);`
-      : `    const res = await apiRequest(${JSON.stringify(op.method)}, url);`;
+      ? `      const res = await apiRequest(${JSON.stringify(op.method)}, url, args, extraHeaders, ${op.idempotent});`
+      : `      const res = await apiRequest(${JSON.stringify(op.method)}, url, undefined, extraHeaders, ${op.idempotent});`;
 
     const descText = op.destructive ? `[DESTRUCTIVE] ${op.description}` : op.description;
     const annotations = `{ readOnlyHint: ${op.readOnly}, destructiveHint: ${op.destructive}, idempotentHint: ${op.idempotent}, openWorldHint: true }`;
 
-    return `server.tool(
-  ${JSON.stringify(op.toolName)},
-  ${JSON.stringify(descText)},
-  {
+    return `  server.tool(
+    ${JSON.stringify(op.toolName)},
+    ${JSON.stringify(descText)},
+    {
 ${schemaLines}
-  },
-  ${annotations},
-  async (args) => {
-    const url = new URL(\`${"${BASE_URL}"}${pathBuild}\`);
+    },
+    ${annotations},
+    async (args) => {
+      try {
+        const url = new URL(\`${"${BASE_URL}"}${pathBuild}\`);
 ${queryLines}
+${extraHeaderLines}
 ${bodySnippet}
-    return {
-      content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
-    };
-  }
-);`;
+        return {
+          content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: JSON.stringify({ error: msg, tool: ${JSON.stringify(op.toolName)}, hint: "Check required arguments, auth env var, and upstream status." }, null, 2) }],
+        };
+      }
+    }
+  );`;
   }).join("\n\n");
 
-  const authHeaderLine = parsed.auth.primary === "apiKey" && parsed.auth.in === "header"
-    ? `if (API_CREDENTIAL) headers[${JSON.stringify(parsed.auth.headerName)}] = API_CREDENTIAL;`
-    : `if (API_CREDENTIAL) headers["Authorization"] = \`Bearer \${API_CREDENTIAL}\`;`;
+  let authApplySnippet = "";
+  if (parsed.auth.primary === "apiKey" && parsed.auth.in === "query") {
+    authApplySnippet = `if (API_CREDENTIAL) url.searchParams.set(${JSON.stringify(parsed.auth.headerName)}, API_CREDENTIAL);`;
+  } else if (parsed.auth.primary === "apiKey" && parsed.auth.in === "header") {
+    authApplySnippet = `if (API_CREDENTIAL) headers[${JSON.stringify(parsed.auth.headerName)}] = API_CREDENTIAL;`;
+  } else if (parsed.auth.primary === "basic") {
+    authApplySnippet = `if (API_CREDENTIAL) headers["Authorization"] = \`Basic \${Buffer.from(API_CREDENTIAL).toString("base64")}\`;`;
+  } else {
+    authApplySnippet = `if (API_CREDENTIAL) headers["Authorization"] = \`Bearer \${API_CREDENTIAL}\`;`;
+  }
 
-  return `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+  const httpImport = transport === "dual"
+    ? `import http from "node:http";\nimport { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";\n`
+    : "";
+
+  const startFn = transport === "dual"
+    ? `async function main() {
+  const useHttp = process.argv.includes("--transport") && process.argv.includes("http") || process.env.MCP_TRANSPORT === "http";
+  if (useHttp) {
+    const port = Number(process.env.PORT || 3001);
+    const serverToken = process.env.MCP_SERVER_TOKEN || "";
+    const httpServer = http.createServer(async (req, res) => {
+      if (req.url === "/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, server: ${JSON.stringify(pkgName)}, version: ${JSON.stringify(parsed.version)} }));
+        return;
+      }
+      if (req.url !== "/mcp") {
+        res.writeHead(404); res.end("Not found"); return;
+      }
+      if (serverToken && req.headers.authorization !== \`Bearer \${serverToken}\`) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+      const instance = createServer();
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+      await instance.connect(transport);
+      res.on("close", () => { transport.close(); instance.close(); });
+      await transport.handleRequest(req, res);
+    });
+    httpServer.listen(port, () => {
+      console.error(${JSON.stringify(`${pkgName} listening on http://0.0.0.0:`)} + port + "/mcp");
+    });
+    const shutdown = () => { httpServer.close(() => process.exit(0)); };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+    return;
+  }
+
+  const server = createServer();
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  console.error(${JSON.stringify(`${pkgName} connected via stdio -> ${parsed.baseUrl}`)});
+}`
+    : `async function main() {
+  const server = createServer();
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  console.error(${JSON.stringify(`${pkgName} connected via stdio -> ${parsed.baseUrl}`)});
+}`;
+
+  return `${httpImport}import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
 const BASE_URL = (process.env.${baseUrlEnv} || ${JSON.stringify(parsed.baseUrl)}).replace(/\\/+$/, "");
 const API_CREDENTIAL = process.env.${authEnv} || "";
+const API_TIMEOUT_MS = Number(process.env.API_TIMEOUT_MS || 15000);
+const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 
-async function apiRequest(method: string, url: URL, body?: unknown): Promise<unknown> {
+async function apiRequest(
+  method: string,
+  url: URL,
+  body?: unknown,
+  extraHeaders: Record<string, string> = {},
+  idempotent = false
+): Promise<unknown> {
   const headers: Record<string, string> = {
     Accept: "application/json",
+    ...extraHeaders,
   };
-  ${authHeaderLine}
+  ${authApplySnippet}
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
 
-  const response = await fetch(url.toString(), {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  const maxAttempts = idempotent ? 3 : 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const response = await fetch(url.toString(), {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(API_TIMEOUT_MS),
+    });
 
-  const text = await response.text();
-  let data: unknown = text;
-  try {
-    data = text ? JSON.parse(text) : { ok: response.ok, status: response.status };
-  } catch {
-    data = text;
-  }
+    if (RETRYABLE_STATUS.has(response.status) && attempt < maxAttempts) {
+      await new Promise((r) => setTimeout(r, 250 * attempt));
+      continue;
+    }
 
-  if (!response.ok) {
-    throw new Error(\`HTTP \${response.status} \${response.statusText}: \${typeof data === "string" ? data : JSON.stringify(data)}\`);
+    const text = await response.text();
+    let data: unknown = text;
+    try {
+      data = text ? JSON.parse(text) : { ok: response.ok, status: response.status };
+    } catch {
+      data = text;
+    }
+
+    if (!response.ok) {
+      throw new Error(\`HTTP \${response.status} \${response.statusText}: \${typeof data === "string" ? data : JSON.stringify(data)}\`);
+    }
+    return data;
   }
-  return data;
+  throw new Error("Upstream request exhausted retries.");
 }
 
-const server = new McpServer({
-  name: ${JSON.stringify(pkgName)},
-  version: ${JSON.stringify(parsed.version)},
-});
+function createServer(): McpServer {
+  const server = new McpServer({
+    name: ${JSON.stringify(pkgName)},
+    version: ${JSON.stringify(parsed.version)},
+  });
 
 ${toolBlocks}
 
-async function main() {
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  console.error(${JSON.stringify(`${pkgName} connected via stdio -> ${parsed.baseUrl}`)});
+  return server;
 }
+
+${startFn}
 
 main().catch((err) => {
   console.error("Fatal MCP server error:", err);
@@ -645,6 +990,7 @@ main().catch((err) => {
 export function generateMcpProject(parsed, options = {}) {
   const selectedOps = filterOperations(parsed, options);
   const pkgName = options.packageName || `${parsed.slug}-mcp-server`;
+  const transport = options.transport === "stdio" ? "stdio" : "dual";
   const envBaseKey = `${parsed.slug.replace(/-/g, "_").toUpperCase()}_BASE_URL`;
   const envAuthKey = parsed.auth.envVar;
 
@@ -652,12 +998,13 @@ export function generateMcpProject(parsed, options = {}) {
     {
       name: pkgName,
       version: parsed.version || "1.0.0",
-      description: `MCP server generated from ${parsed.title} OpenAPI ${parsed.specVersion}`,
+      description: `Production MCP server (${transport}) generated from ${parsed.title} OpenAPI ${parsed.specVersion}`,
       type: "module",
       bin: { [pkgName]: "./dist/index.js" },
       scripts: {
         build: "tsc",
         start: "node dist/index.js",
+        ...(transport === "dual" ? { "start:http": "node dist/index.js --transport http" } : {}),
         dev: "tsx src/index.ts",
         test: "node --test",
       },
@@ -693,16 +1040,33 @@ export function generateMcpProject(parsed, options = {}) {
     2
   ) + "\n";
 
+  const envExample = `${envBaseKey}=${parsed.baseUrl}
+${envAuthKey}=YOUR_API_CREDENTIAL_HERE
+API_TIMEOUT_MS=15000
+${transport === "dual" ? "MCP_TRANSPORT=stdio\nPORT=3001\nMCP_SERVER_TOKEN=optional-bearer-token-for-http\n" : ""}`;
+
+  const dockerfile = `FROM node:22-alpine AS builder
+WORKDIR /app
+COPY package*.json tsconfig.json ./
+RUN npm install
+COPY src ./src
+RUN npm run build
+
+FROM node:22-alpine
+WORKDIR /app
+ENV NODE_ENV=production
+COPY package*.json ./
+RUN npm install --omit=dev
+COPY --from=builder /app/dist ./dist
+${transport === "dual" ? "EXPOSE 3001\nCMD [\"node\", \"dist/index.js\", \"--transport\", \"http\"]\n" : "CMD [\"node\", \"dist/index.js\"]\n"}`;
+
   const claudeConfig = JSON.stringify(
     {
       mcpServers: {
         [parsed.slug]: {
           command: "node",
           args: [`/absolute/path/to/${pkgName}/dist/index.js`],
-          env: {
-            [envBaseKey]: parsed.baseUrl,
-            [envAuthKey]: "YOUR_API_KEY_HERE",
-          },
+          env: { [envBaseKey]: parsed.baseUrl, [envAuthKey]: "YOUR_API_CREDENTIAL_HERE" },
         },
       },
     },
@@ -716,10 +1080,7 @@ export function generateMcpProject(parsed, options = {}) {
         [parsed.slug]: {
           command: "npx",
           args: ["tsx", `/absolute/path/to/${pkgName}/src/index.ts`],
-          env: {
-            [envBaseKey]: parsed.baseUrl,
-            [envAuthKey]: "YOUR_API_KEY_HERE",
-          },
+          env: { [envBaseKey]: parsed.baseUrl, [envAuthKey]: "YOUR_API_CREDENTIAL_HERE" },
         },
       },
     },
@@ -727,11 +1088,41 @@ export function generateMcpProject(parsed, options = {}) {
     2
   ) + "\n";
 
+  const vscodeConfig = JSON.stringify(
+    {
+      servers: {
+        [parsed.slug]: {
+          type: "stdio",
+          command: "node",
+          args: [`\${workspaceFolder}/dist/index.js`],
+          env: { [envBaseKey]: parsed.baseUrl, [envAuthKey]: "\${env:" + envAuthKey + "}" },
+        },
+      },
+    },
+    null,
+    2
+  ) + "\n";
+
+  const ciWorkflow = `name: CI
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - run: npm run build
+      - run: npm test
+`;
+
   const smokeTest = `import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
-test("generated MCP server contains all ${selectedOps.length} expected tools and annotations", () => {
+test("generated MCP server contains all ${selectedOps.length} expected tools, annotations, and error guards", () => {
   const src = fs.readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
   const expected = ${JSON.stringify(selectedOps.map((o) => o.toolName), null, 2)};
   for (const name of expected) {
@@ -739,6 +1130,7 @@ test("generated MCP server contains all ${selectedOps.length} expected tools and
   }
   assert.match(src, /readOnlyHint/);
   assert.match(src, /destructiveHint/);
+  assert.match(src, /isError: true/);
 });
 `;
 
@@ -748,24 +1140,29 @@ test("generated MCP server contains all ${selectedOps.length} expected tools and
 
   const readmeMd = `# ${parsed.title} MCP Server
 
-Generated automatically by **OpenAPI-MCP-Forge v1.1** from OpenAPI \`${parsed.specVersion}\`.
+Generated automatically by **OpenAPI-MCP-Forge v2.0** from OpenAPI \`${parsed.specVersion}\` (transport: \`${transport}\`).
 
 ## Quick Start
 
 \`\`\`bash
 npm install
-npm test
 npm run build
+npm test
+npm start${transport === "dual" ? "\n# Or run remote Streamable HTTP mode:\nnpm run start:http" : ""}
+\`\`\`
+
+## Docker
+
+\`\`\`bash
+docker build -t ${pkgName} .
+docker run --rm -p 3001:3001 --env-file .env.example ${pkgName}
 \`\`\`
 
 ## Environment Variables
 
 - \`${envBaseKey}\` (default: \`${parsed.baseUrl}\`)
 - \`${envAuthKey}\` (required for authenticated endpoints)
-
-## Connect to Claude Desktop / Cursor
-
-Use \`claude_desktop_config.json\` or \`cursor-mcp.json\` and replace the absolute path and API credential placeholder.
+- \`API_TIMEOUT_MS\` (default: \`15000\`)
 
 ## Generated Tools (${selectedOps.length})
 
@@ -775,10 +1172,14 @@ ${toolListMd}
   return {
     "package.json": packageJson,
     "tsconfig.json": tsconfigJson,
-    "src/index.ts": generateIndexTs(parsed, selectedOps, { packageName: pkgName }),
+    "src/index.ts": generateIndexTs(parsed, selectedOps, { packageName: pkgName, transport }),
     "test/smoke.test.mjs": smokeTest,
+    "Dockerfile": dockerfile,
+    ".env.example": envExample,
     "claude_desktop_config.json": claudeConfig,
-    "cursor-mcp.json": cursorConfig,
+    ".cursor/mcp.json": cursorConfig,
+    ".vscode/mcp.json": vscodeConfig,
+    ".github/workflows/ci.yml": ciWorkflow,
     "README.md": readmeMd,
   };
 }
@@ -788,25 +1189,17 @@ ${toolListMd}
 const CRC_TABLE = new Uint32Array(256);
 for (let i = 0; i < 256; i++) {
   let c = i;
-  for (let k = 0; k < 8; k++) {
-    c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-  }
+  for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
   CRC_TABLE[i] = c >>> 0;
 }
 
 function crc32(bytes) {
   let crc = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) {
-    crc = CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
-  }
+  for (let i = 0; i < bytes.length; i++) crc = CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function writeU16(arr, off, val) {
-  arr[off] = val & 0xff;
-  arr[off + 1] = (val >>> 8) & 0xff;
-}
-
+function writeU16(arr, off, val) { arr[off] = val & 0xff; arr[off + 1] = (val >>> 8) & 0xff; }
 function writeU32(arr, off, val) {
   arr[off] = val & 0xff;
   arr[off + 1] = (val >>> 8) & 0xff;
@@ -831,16 +1224,12 @@ export function buildZipUint8Array(fileMap) {
     writeU32(localHeader, 0, 0x04034b50);
     writeU16(localHeader, 4, 20);
     writeU16(localHeader, 6, 0x0800);
-    writeU16(localHeader, 8, 0);
-    writeU16(localHeader, 10, 0);
     writeU16(localHeader, 12, 0x5621);
     writeU32(localHeader, 14, e.crc);
     writeU32(localHeader, 18, e.dataBytes.length);
     writeU32(localHeader, 22, e.dataBytes.length);
     writeU16(localHeader, 26, e.nameBytes.length);
-    writeU16(localHeader, 28, 0);
     localHeader.set(e.nameBytes, 30);
-
     localChunks.push(localHeader, e.dataBytes);
 
     const centralHeader = new Uint8Array(46 + e.nameBytes.length);
@@ -848,18 +1237,11 @@ export function buildZipUint8Array(fileMap) {
     writeU16(centralHeader, 4, 20);
     writeU16(centralHeader, 6, 20);
     writeU16(centralHeader, 8, 0x0800);
-    writeU16(centralHeader, 10, 0);
-    writeU16(centralHeader, 12, 0);
     writeU16(centralHeader, 14, 0x5621);
     writeU32(centralHeader, 16, e.crc);
     writeU32(centralHeader, 20, e.dataBytes.length);
     writeU32(centralHeader, 24, e.dataBytes.length);
     writeU16(centralHeader, 28, e.nameBytes.length);
-    writeU16(centralHeader, 30, 0);
-    writeU16(centralHeader, 32, 0);
-    writeU16(centralHeader, 34, 0);
-    writeU16(centralHeader, 36, 0);
-    writeU32(centralHeader, 38, 0);
     writeU32(centralHeader, 42, offset);
     centralHeader.set(e.nameBytes, 46);
     centralChunks.push(centralHeader);
@@ -870,19 +1252,13 @@ export function buildZipUint8Array(fileMap) {
   const centralSize = centralChunks.reduce((s, c) => s + c.length, 0);
   const eocd = new Uint8Array(22);
   writeU32(eocd, 0, 0x06054b50);
-  writeU16(eocd, 4, 0);
-  writeU16(eocd, 6, 0);
   writeU16(eocd, 8, entries.length);
   writeU16(eocd, 10, entries.length);
   writeU32(eocd, 12, centralSize);
   writeU32(eocd, 16, offset);
-  writeU16(eocd, 20, 0);
 
   const out = new Uint8Array(offset + centralSize + eocd.length);
   let pos = 0;
-  for (const ch of [...localChunks, ...centralChunks, eocd]) {
-    out.set(ch, pos);
-    pos += ch.length;
-  }
+  for (const ch of [...localChunks, ...centralChunks, eocd]) { out.set(ch, pos); pos += ch.length; }
   return out;
 }

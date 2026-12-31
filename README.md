@@ -1,23 +1,25 @@
-# OpenAPI-MCP-Forge v1.1
+# OpenAPI-MCP-Forge v2.0
 
-Compile any **OpenAPI 3.0 / 3.1** (or Swagger 2.0) **JSON or YAML** specification into a runnable **TypeScript Model Context Protocol (MCP) server** directly in the browser, with a deterministic **0-100 Agent-Readiness Audit**, endpoint subset selector, live LLM prompt-token estimate, MCP safety annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`), generated smoke test, and **1-click `.zip` export**. Zero backend, zero uploads, zero external JS dependencies.
+Zero-dependency browser-native compiler that converts any **OpenAPI 3.0/3.1 JSON or YAML** specification (including nested `$ref`, `allOf`, and `oneOf`) into a production **dual-transport TypeScript MCP server** (`stdio` + `Streamable HTTP`) with interactive JSON-RPC dry-run simulation and 11-file `.zip` export.
 
 - **Live App:** https://savit-eacc.github.io/openapi-mcp-forge/
-- **License:** MIT
+- **Repository:** https://github.com/Savit-eacc/openapi-mcp-forge
 
-## What It Generates
+## What v2.0 Generates (11 Production Files)
 
-- `package.json` (`@modelcontextprotocol/sdk` + `zod` + `npm test`)
-- `tsconfig.json` (`NodeNext` ESM)
-- `src/index.ts` (`McpServer`, `StdioServerTransport`, Zod-typed tool inputs, auth headers, and MCP tool annotations)
-- `test/smoke.test.mjs` (verifies all expected tools and safety annotations)
-- `claude_desktop_config.json` and `cursor-mcp.json`
-- `README.md` with setup instructions and generated tool inventory
+- `src/index.ts`: Dual-transport MCP server (`StdioServerTransport` + `StreamableHTTPServerTransport`), strict recursive Zod schemas, Bearer/OAuth2/Basic/API-key auth (header or query), `AbortSignal.timeout`, exponential retry backoff on `429/502/503/504`, modern tool annotations, and LLM-recoverable `isError: true` guards.
+- `package.json`, `tsconfig.json`, `test/smoke.test.mjs`
+- `Dockerfile` (multi-stage `node:22-alpine`), `.env.example`, `.github/workflows/ci.yml`
+- `claude_desktop_config.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `README.md`
 
-## Verify Locally
+## Run Tests Locally
 
 ```bash
 node --test
 ```
 
-Validates JSON + YAML OpenAPI 3.1 parsing, audit scoring, Markdown report generation, token estimation, endpoint filtering, MCP safety annotations, and `unzip -t` integrity of the zero-dependency ZIP archive.
+All `5 / 5` automated tests verify JSON/YAML parsing, recursive `$ref`/`allOf`/`oneOf`, cycle safety, dual-transport emission, interactive dry-run validation, and `unzip -t` archive integrity.
+
+## License
+
+MIT
