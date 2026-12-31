@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OpenAPI-MCP-Forge | Compile OpenAPI Specs into Runnable TypeScript MCP Servers</title>
-  <meta name="description" content="Client-side OpenAPI 3.0/3.1 to TypeScript MCP server compiler with a deterministic 0-100 Agent-Readiness Audit and 1-click ZIP export. Zero backend, zero uploads." />
+  <title>OpenAPI-MCP-Forge v1.1 | Compile OpenAPI JSON/YAML into TypeScript MCP Servers</title>
+  <meta name="description" content="Client-side OpenAPI 3.0/3.1 JSON and YAML to TypeScript MCP server compiler with a deterministic 0-100 Agent-Readiness Audit, endpoint subset selector, token budget, and 1-click ZIP export." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,400&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -37,7 +37,7 @@
     }
     a { color: var(--gold); text-decoration: none; }
     a:hover { text-decoration: underline; }
-    .wrap { max-width: 1240px; margin: 0 auto; padding: 0 28px; }
+    .wrap { max-width: 1260px; margin: 0 auto; padding: 0 28px; }
 
     header {
       position: sticky; top: 0; z-index: 20;
@@ -52,97 +52,117 @@
       width: 30px; height: 30px; border: 1px solid var(--gold); color: var(--gold);
       display: grid; place-items: center; font-family: var(--mono); font-size: 11px; font-weight: 500;
     }
-    .nav-right { display: flex; align-items: center; gap: 18px; font-size: 12px; color: var(--muted); }
+    .nav-right { display: flex; align-items: center; gap: 16px; font-size: 12px; color: var(--muted); }
     .pill {
       padding: 4px 10px; border: 1px solid rgba(210, 174, 109, 0.35);
       background: var(--gold-soft); color: var(--gold); border-radius: 999px;
       font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
     }
 
-    .hero { padding: 54px 0 38px; border-bottom: 1px solid var(--line); }
+    .hero { padding: 48px 0 34px; border-bottom: 1px solid var(--line); }
     .eyebrow {
       font-size: 11px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase;
-      color: var(--gold); margin-bottom: 12px;
+      color: var(--gold); margin-bottom: 10px;
     }
-    h1 { font-family: var(--serif); font-size: clamp(38px, 5vw, 60px); line-height: 1.02; font-weight: 500; max-width: 820px; margin-bottom: 14px; }
+    h1 { font-family: var(--serif); font-size: clamp(36px, 4.8vw, 56px); line-height: 1.03; font-weight: 500; max-width: 840px; margin-bottom: 12px; }
     h1 em { font-style: italic; color: var(--gold); }
-    .lead { color: var(--muted); font-size: 15.5px; max-width: 680px; }
+    .lead { color: var(--muted); font-size: 15px; max-width: 720px; }
 
-    .workspace { display: grid; grid-template-columns: 0.92fr 1.08fr; gap: 22px; padding: 28px 0 42px; }
+    .workspace { display: grid; grid-template-columns: 0.9fr 1.1fr; gap: 20px; padding: 26px 0 40px; }
     .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; display: flex; flex-direction: column; }
+    .panel.dragover { border-color: var(--gold); box-shadow: 0 0 0 2px rgba(210,174,109,0.22); }
     .panel-head {
-      padding: 14px 18px; background: var(--panel-alt); border-bottom: 1px solid var(--line);
-      display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+      padding: 13px 16px; background: var(--panel-alt); border-bottom: 1px solid var(--line);
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
     }
-    .panel-title { font-size: 11.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
-    .preset-row { display: flex; gap: 6px; flex-wrap: wrap; }
-    button {
+    .panel-title { font-size: 11px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+    .btn-group { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    button, .file-label {
       font-family: inherit; cursor: pointer; border: 1px solid var(--line);
-      background: transparent; color: var(--ink); font-size: 11.5px; font-weight: 600;
-      padding: 6px 12px; border-radius: 3px; transition: all 0.15s ease;
+      background: transparent; color: var(--ink); font-size: 11px; font-weight: 600;
+      padding: 6px 11px; border-radius: 3px; transition: all 0.15s ease; display: inline-flex; align-items: center;
     }
-    button:hover { border-color: var(--gold); color: var(--gold); }
+    button:hover, .file-label:hover { border-color: var(--gold); color: var(--gold); }
     button.active { border-color: var(--gold); background: var(--gold-soft); color: var(--gold); }
-    button.primary { background: var(--gold); border-color: var(--gold); color: #0c0f14; padding: 9px 16px; }
+    button.primary { background: var(--gold); border-color: var(--gold); color: #0c0f14; padding: 8px 14px; }
     button.primary:hover { opacity: 0.9; color: #0c0f14; }
 
-    .url-bar { display: flex; gap: 8px; padding: 12px 18px; border-bottom: 1px solid var(--line); background: var(--panel-alt); }
+    .url-bar { display: flex; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel-alt); }
     .url-bar input {
       flex: 1; background: var(--bg); border: 1px solid var(--line); color: var(--ink);
-      padding: 8px 10px; font-family: var(--mono); font-size: 12px; border-radius: 3px;
+      padding: 7px 10px; font-family: var(--mono); font-size: 11.5px; border-radius: 3px;
     }
     .url-bar input:focus { outline: none; border-color: var(--gold); }
+    .drop-hint {
+      padding: 6px 16px; background: rgba(210,174,109,0.05); border-bottom: 1px solid var(--line);
+      font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; align-items: center;
+    }
 
     textarea#specInput {
-      width: 100%; min-height: 410px; flex: 1; resize: vertical;
-      background: var(--bg); color: #d6dde8; border: none; padding: 16px 18px;
-      font-family: var(--mono); font-size: 12px; line-height: 1.55;
+      width: 100%; min-height: 460px; flex: 1; resize: vertical;
+      background: var(--bg); color: #d6dde8; border: none; padding: 15px 16px;
+      font-family: var(--mono); font-size: 11.5px; line-height: 1.55;
     }
     textarea#specInput:focus { outline: none; }
     .err-banner {
-      padding: 10px 18px; background: rgba(224, 108, 101, 0.14);
-      border-top: 1px solid rgba(224, 108, 101, 0.35); color: #f6b0ab; font-size: 12.5px;
+      padding: 10px 16px; background: rgba(224, 108, 101, 0.14);
+      border-top: 1px solid rgba(224, 108, 101, 0.35); color: #f6b0ab; font-size: 12px;
     }
 
     .audit-strip {
-      padding: 20px 18px; border-bottom: 1px solid var(--line);
-      display: grid; grid-template-columns: 140px 1fr; gap: 20px; align-items: center;
+      padding: 18px 16px; border-bottom: 1px solid var(--line);
+      display: grid; grid-template-columns: 132px 1fr; gap: 18px; align-items: center;
     }
     .score-ring {
-      border: 1px solid var(--line); padding: 14px 10px; text-align: center; background: var(--panel-alt); border-radius: 4px;
+      border: 1px solid var(--line); padding: 12px 8px; text-align: center; background: var(--panel-alt); border-radius: 4px;
     }
-    .score-num { font-family: var(--serif); font-size: 46px; line-height: 0.95; color: var(--gold); }
-    .score-grade { font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; margin-top: 6px; color: var(--muted); }
-    .checks { display: grid; gap: 7px; }
-    .check-row { display: grid; grid-template-columns: 195px 1fr 52px; gap: 10px; align-items: center; font-size: 12px; }
+    .score-num { font-family: var(--serif); font-size: 44px; line-height: 0.95; color: var(--gold); }
+    .score-grade { font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; margin-top: 5px; color: var(--muted); }
+    .checks { display: grid; gap: 6px; }
+    .check-row { display: grid; grid-template-columns: 190px 1fr 48px; gap: 10px; align-items: center; font-size: 11.5px; }
     .check-track { height: 5px; background: rgba(255,255,255,0.08); border-radius: 99px; overflow: hidden; }
     .check-fill { height: 100%; background: var(--gold); border-radius: 99px; }
     .check-pts { font-family: var(--mono); font-size: 11px; color: var(--muted); text-align: right; }
 
-    .issues-box { padding: 12px 18px; border-bottom: 1px solid var(--line); background: var(--panel-alt); font-size: 12.5px; color: #d6c5a3; }
-    .issues-box ul { margin: 6px 0 0 18px; display: grid; gap: 4px; }
+    .issues-box { padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel-alt); font-size: 12px; color: #d6c5a3; }
+    .issues-box ul { margin: 5px 0 0 18px; display: grid; gap: 3px; }
 
-    .file-tabs { display: flex; gap: 4px; padding: 10px 18px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; background: var(--panel-alt); }
+    .ep-bar { padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel-alt); }
+    .ep-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 11px; margin-bottom: 8px; color: var(--muted); flex-wrap: wrap; }
+    .token-pill { font-family: var(--mono); color: var(--ok); border: 1px solid rgba(91,194,154,0.35); padding: 2px 8px; border-radius: 999px; font-size: 10.5px; }
+    .token-pill.warn { color: var(--warn); border-color: rgba(224,178,91,0.45); }
+    .ep-list { display: flex; gap: 6px; flex-wrap: wrap; }
+    .ep-chip {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px;
+      border: 1px solid var(--line); border-radius: 3px; font-family: var(--mono); font-size: 10.5px; cursor: pointer;
+      background: var(--bg); color: var(--ink);
+    }
+    .ep-chip input { width: 12px; height: 12px; accent-color: var(--gold); }
+    .method-tag { font-weight: 700; font-size: 9.5px; padding: 1px 4px; border-radius: 2px; background: rgba(210,174,109,0.16); color: var(--gold); }
+    .method-tag.DELETE { background: rgba(224,108,101,0.18); color: var(--bad); }
+    .method-tag.GET { background: rgba(91,194,154,0.16); color: var(--ok); }
+
+    .file-tabs { display: flex; gap: 4px; padding: 10px 16px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; background: var(--panel-alt); }
     .file-tab {
       border: 1px solid transparent; border-bottom: none; border-radius: 3px 3px 0 0;
-      padding: 7px 12px; font-family: var(--mono); font-size: 11.5px; color: var(--muted);
+      padding: 6px 11px; font-family: var(--mono); font-size: 11px; color: var(--muted);
     }
     .file-tab.active { background: var(--bg); color: var(--gold); border-color: var(--line); }
 
     pre#codeView {
-      background: var(--bg); color: #dce3ee; padding: 16px 18px;
-      font-family: var(--mono); font-size: 12px; line-height: 1.55;
-      overflow: auto; min-height: 310px; max-height: 460px; white-space: pre;
+      background: var(--bg); color: #dce3ee; padding: 15px 16px;
+      font-family: var(--mono); font-size: 11.5px; line-height: 1.52;
+      overflow: auto; min-height: 300px; max-height: 450px; white-space: pre;
     }
 
     .cta-band {
-      margin: 10px 0 64px; padding: 34px 36px;
+      margin: 10px 0 60px; padding: 32px 34px;
       border: 1px solid rgba(210, 174, 109, 0.35);
       background: linear-gradient(135deg, rgba(210, 174, 109, 0.08), rgba(19, 23, 32, 0.96));
       display: flex; justify-content: space-between; align-items: center; gap: 24px; flex-wrap: wrap; border-radius: 4px;
     }
-    .cta-band h2 { font-family: var(--serif); font-size: 32px; font-weight: 500; margin-bottom: 6px; }
-    .cta-band p { color: var(--muted); font-size: 14.5px; max-width: 660px; }
+    .cta-band h2 { font-family: var(--serif); font-size: 31px; font-weight: 500; margin-bottom: 6px; }
+    .cta-band p { color: var(--muted); font-size: 14px; max-width: 660px; }
     .cta-btn {
       display: inline-flex; align-items: center; justify-content: center;
       padding: 13px 24px; background: var(--gold); color: #0c0f14;
@@ -151,56 +171,61 @@
     }
     .cta-btn:hover { opacity: 0.92; text-decoration: none; }
 
-    footer { border-top: 1px solid var(--line); padding: 24px 0 42px; font-size: 12.5px; color: var(--muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+    footer { border-top: 1px solid var(--line); padding: 24px 0 42px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 
     @media (max-width: 980px) {
       .workspace { grid-template-columns: 1fr; }
       .audit-strip { grid-template-columns: 1fr; }
-      .check-row { grid-template-columns: 145px 1fr 44px; }
+      .check-row { grid-template-columns: 140px 1fr 44px; }
     }
   </style>
 </head>
 <body>
   <header>
     <div class="wrap nav">
-      <a class="brand" href="./"><span class="mark">MCP</span>OpenAPI-MCP-Forge</a>
+      <a class="brand" href="./"><span class="mark">MCP</span>OpenAPI-MCP-Forge v1.1</a>
       <div class="nav-right">
-        <span class="pill">100% Client-Side</span>
+        <span class="pill">JSON + YAML · Zero Uploads</span>
         <a href="https://github.com/Savit-eacc/openapi-mcp-forge" target="_blank" rel="noopener">GitHub (MIT)</a>
       </div>
     </div>
   </header>
 
   <section class="wrap hero">
-    <div class="eyebrow">OpenAPI 3.0 / 3.1 to Model Context Protocol</div>
+    <div class="eyebrow">OpenAPI 3.0 / 3.1 (JSON or YAML) to Model Context Protocol</div>
     <h1>Turn any REST API spec into a runnable <em>TypeScript MCP server.</em></h1>
-    <p class="lead">Paste an OpenAPI JSON spec or load a preset to get an instant 0 to 100 Agent-Readiness Audit, generated Zod-typed MCP tools, Claude Desktop and Cursor configs, and a 1-click ZIP archive. Everything executes locally in your browser with zero uploads.</p>
+    <p class="lead">Drop or paste an OpenAPI JSON or YAML spec to get a 0 to 100 Agent-Readiness Audit, endpoint subset picker with live LLM token budget, MCP safety annotations (<code>readOnlyHint</code> / <code>destructiveHint</code>), generated smoke test, and 1-click ZIP export.</p>
   </section>
 
   <main class="wrap">
     <div class="workspace">
-      <section class="panel">
+      <section class="panel" id="inputPanel">
         <div class="panel-head">
-          <span class="panel-title">OpenAPI Input (JSON)</span>
-          <div class="preset-row">
-            <button type="button" class="preset-btn active" data-preset="billing">Billing API</button>
-            <button type="button" class="preset-btn" data-preset="logistics">Logistics API</button>
-            <button type="button" class="preset-btn" data-preset="crm">CRM API</button>
+          <span class="panel-title">OpenAPI Input (JSON / YAML)</span>
+          <div class="btn-group">
+            <button type="button" class="preset-btn active" data-preset="billing">Billing JSON</button>
+            <button type="button" class="preset-btn" data-preset="yaml_dispatch">Dispatch YAML</button>
+            <button type="button" class="preset-btn" data-preset="crm">CRM JSON</button>
           </div>
         </div>
         <div class="url-bar">
-          <input id="urlInput" type="url" placeholder="https://example.com/openapi.json (CORS-enabled)" />
+          <input id="urlInput" type="url" placeholder="https://example.com/openapi.json (or .yaml)" />
           <button type="button" id="btnLoadUrl">Load URL</button>
         </div>
-        <textarea id="specInput" spellcheck="false" aria-label="OpenAPI JSON specification"></textarea>
+        <div class="drop-hint">
+          <span>Drag &amp; drop a <code>.json</code>, <code>.yaml</code>, or <code>.yml</code> file anywhere in this panel.</span>
+          <label class="file-label" for="fileInput">Upload File<input id="fileInput" type="file" accept=".json,.yaml,.yml" hidden /></label>
+        </div>
+        <textarea id="specInput" spellcheck="false" aria-label="OpenAPI JSON or YAML specification"></textarea>
         <div id="errBanner" class="err-banner" hidden></div>
       </section>
 
       <section class="panel">
         <div class="panel-head">
           <span class="panel-title" id="outMeta">Agent-Readiness Audit &amp; Output</span>
-          <div class="preset-row">
-            <button type="button" id="btnCopyTs">Copy src/index.ts</button>
+          <div class="btn-group">
+            <button type="button" id="btnCopyAudit">Copy Audit MD</button>
+            <button type="button" id="btnCopyTs">Copy index.ts</button>
             <button type="button" class="primary" id="btnDownloadZip">Download .zip</button>
           </div>
         </div>
@@ -214,8 +239,16 @@
         </div>
 
         <div class="issues-box" id="issuesBox" hidden>
-          <strong>Actionable fixes to improve LLM tool accuracy:</strong>
+          <strong>Recommended fixes to improve LLM tool accuracy:</strong>
           <ul id="issuesList"></ul>
+        </div>
+
+        <div class="ep-bar" id="epBar" hidden>
+          <div class="ep-head">
+            <span id="epCount">0 / 0 tools selected</span>
+            <span class="token-pill" id="tokenPill">~0 prompt tokens</span>
+          </div>
+          <div class="ep-list" id="epList"></div>
         </div>
 
         <div class="file-tabs" id="fileTabs"></div>
@@ -227,14 +260,14 @@
       <div>
         <div class="eyebrow" style="margin-bottom:6px;">Production Engineering Sprint · 48 Hours</div>
         <h2>Need an official, OAuth-wired MCP server shipped in 48 hours?</h2>
-        <p>Get a production-hardened, Streamable HTTP + stdio MCP server with OAuth/API-key wiring, eval tests, docs, and npm publishing tailored to your SaaS API for $500 flat.</p>
+        <p>Production-hardened Streamable HTTP + stdio MCP server with OAuth/API-key wiring, eval tests, documentation, and npm publishing tailored to your SaaS API for $500 flat.</p>
       </div>
       <a class="cta-btn" href="https://buy.stripe.com/7sY00kddmfpybkF15D1ck00">Book $500 Sprint</a>
     </section>
   </main>
 
   <footer class="wrap">
-    <div>OpenAPI-MCP-Forge · Zero-dependency browser compiler (MIT License)</div>
+    <div>OpenAPI-MCP-Forge v1.1 · Zero-dependency browser compiler (MIT License)</div>
     <div>Contact: <a href="mailto:savit.1729@gmail.com">savit.1729@gmail.com</a></div>
   </footer>
 
@@ -242,14 +275,93 @@
     import {
       auditAgentReadiness,
       buildZipUint8Array,
+      estimateToolTokens,
+      generateAuditMarkdown,
       generateMcpProject,
       parseOpenApiSpec,
     } from "./src/compiler.mjs";
 
+    const YAML_DISPATCH = `openapi: "3.1.0"
+info:
+  title: DispatchFlow YAML API
+  version: "1.2.0"
+servers:
+  - url: https://api.dispatchflow.example/v1
+components:
+  securitySchemes:
+    apiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+paths:
+  /jobs:
+    get:
+      operationId: listJobs
+      summary: List dispatch jobs
+      description: Returns active and scheduled field service jobs filtered by status.
+      parameters:
+        - name: status
+          in: query
+          description: Current job status filter.
+          schema:
+            type: string
+            enum: [queued, active, done]
+      responses:
+        "200":
+          description: Job list
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      operationId: scheduleJob
+      summary: Schedule field job
+      description: Creates a new dispatch job for a technician route.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customer_name, zip_code]
+              properties:
+                customer_name:
+                  type: string
+                  description: Customer contact name.
+                zip_code:
+                  type: string
+                  description: Five-digit service ZIP code.
+      responses:
+        "201":
+          description: Created job
+          content:
+            application/json:
+              schema:
+                type: object
+  /jobs/{jobId}:
+    delete:
+      operationId: cancelJob
+      summary: Cancel dispatch job
+      description: Permanently cancels a queued job after explicit user confirmation.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          description: Target job ID.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Cancelled
+          content:
+            application/json:
+              schema:
+                type: object`;
+
     const PRESETS = {
-      billing: {
+      billing: JSON.stringify({
         openapi: "3.1.0",
-        info: { title: "LedgerPay Billing API", version: "2.1.0", description: "Subscriptions, invoices, and payment reconciliation." },
+        info: { title: "LedgerPay Billing API", version: "2.1.0" },
         servers: [{ url: "https://api.ledgerpay.example/v2" }],
         components: { securitySchemes: { bearerAuth: { type: "http", scheme: "bearer" } } },
         paths: {
@@ -263,7 +375,7 @@
                 { name: "customer_id", in: "query", schema: { type: "string" }, description: "Unique customer identifier." },
                 { name: "limit", in: "query", schema: { type: "integer" }, description: "Max rows to return (1 to 100)." }
               ],
-              responses: { "200": { description: "Paginated invoice list", content: { "application/json": { schema: { type: "object" } } } } }
+              responses: { "200": { description: "Invoice list", content: { "application/json": { schema: { type: "object" } } } } }
             },
             post: {
               operationId: "createInvoice",
@@ -278,8 +390,7 @@
                       required: ["customer_id", "amount_cents"],
                       properties: {
                         customer_id: { type: "string", description: "Customer to bill." },
-                        amount_cents: { type: "integer", description: "Invoice total in minor currency units." },
-                        memo: { type: "string", description: "Short description shown on the PDF." }
+                        amount_cents: { type: "integer", description: "Invoice total in minor currency units." }
                       }
                     }
                   }
@@ -298,52 +409,9 @@
             }
           }
         }
-      },
-      logistics: {
-        openapi: "3.1.0",
-        info: { title: "FreightPulse Dispatch API", version: "1.4.0" },
-        servers: [{ url: "https://api.freightpulse.example/v1" }],
-        components: { securitySchemes: { apiKeyHeader: { type: "apiKey", in: "header", name: "X-API-Key" } } },
-        paths: {
-          "/shipments": {
-            get: {
-              summary: "List active shipments",
-              parameters: [{ name: "carrier", in: "query", schema: { type: "string" } }],
-              responses: { "200": { description: "Shipment list" } }
-            },
-            post: {
-              operationId: "bookShipment",
-              summary: "Book carrier pickup",
-              description: "Schedules a carrier pickup slot for a warehouse shipment.",
-              requestBody: {
-                required: true,
-                content: {
-                  "application/json": {
-                    schema: {
-                      type: "object",
-                      required: ["origin_zip", "dest_zip", "weight_lbs"],
-                      properties: {
-                        origin_zip: { type: "string", description: "5-digit pickup ZIP code." },
-                        dest_zip: { type: "string", description: "5-digit destination ZIP code." },
-                        weight_lbs: { type: "number", description: "Gross pallet weight in pounds." }
-                      }
-                    }
-                  }
-                }
-              },
-              responses: { "201": { description: "Booked shipment", content: { "application/json": { schema: { type: "object" } } } } }
-            }
-          },
-          "/shipments/{id}/cancel": {
-            delete: {
-              summary: "Cancel pickup",
-              parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
-              responses: { "204": { description: "Cancelled" } }
-            }
-          }
-        }
-      },
-      crm: {
+      }, null, 2),
+      yaml_dispatch: YAML_DISPATCH,
+      crm: JSON.stringify({
         openapi: "3.0.3",
         info: { title: "BeaconCRM Deals API", version: "1.2.0" },
         servers: [{ url: "https://api.beaconcrm.example/v1" }],
@@ -374,9 +442,7 @@
                     schema: {
                       type: "object",
                       required: ["body"],
-                      properties: {
-                        body: { type: "string", description: "Plain-text note body." }
-                      }
+                      properties: { body: { type: "string", description: "Plain-text note body." } }
                     }
                   }
                 }
@@ -385,25 +451,22 @@
             }
           }
         }
-      }
+      }, null, 2),
     };
 
-    const specInput = document.getElementById("specInput");
-    const errBanner = document.getElementById("errBanner");
-    const scoreNum = document.getElementById("scoreNum");
-    const scoreGrade = document.getElementById("scoreGrade");
-    const checksGrid = document.getElementById("checksGrid");
-    const issuesBox = document.getElementById("issuesBox");
-    const issuesList = document.getElementById("issuesList");
-    const fileTabs = document.getElementById("fileTabs");
-    const codeView = document.getElementById("codeView");
-    const outMeta = document.getElementById("outMeta");
+    const $ = (id) => document.getElementById(id);
+    const specInput = $("specInput");
+    const errBanner = $("errBanner");
+    const inputPanel = $("inputPanel");
 
+    let currentParsed = null;
+    let currentAudit = null;
+    let selectedNames = new Set();
     let currentFiles = {};
-    let currentSlug = "api";
     let activeFile = "src/index.ts";
 
     function renderFileTabs() {
+      const fileTabs = $("fileTabs");
       fileTabs.innerHTML = "";
       const names = Object.keys(currentFiles);
       if (!names.includes(activeFile)) activeFile = names[0];
@@ -415,39 +478,78 @@
         b.addEventListener("click", () => {
           activeFile = name;
           renderFileTabs();
-          codeView.textContent = currentFiles[activeFile] || "";
+          $("codeView").textContent = currentFiles[activeFile] || "";
         });
         fileTabs.appendChild(b);
       });
-      codeView.textContent = currentFiles[activeFile] || "";
+      $("codeView").textContent = currentFiles[activeFile] || "";
     }
 
-    function compile() {
+    function regenerateOutput() {
+      if (!currentParsed) return;
+      const chosen = currentParsed.operations.filter((o) => selectedNames.has(o.toolName));
+      const effectiveNames = chosen.map((o) => o.toolName);
+      currentFiles = generateMcpProject(currentParsed, { selectedToolNames: effectiveNames.length ? effectiveNames : undefined });
+      const tok = estimateToolTokens(chosen.length ? chosen : currentParsed.operations);
+
+      $("epCount").textContent = `${chosen.length} / ${currentParsed.operations.length} tools selected`;
+      $("tokenPill").textContent = `~${tok.tokens} prompt tokens${tok.warning ? " (!)" : ""}`;
+      $("tokenPill").className = "token-pill" + (tok.warning ? " warn" : "");
+      $("outMeta").textContent = `${currentParsed.title} · ${currentParsed.operations.length} Ops`;
+      renderFileTabs();
+    }
+
+    function compile(resetSelection = true) {
       try {
         const parsed = parseOpenApiSpec(specInput.value);
         const audit = auditAgentReadiness(parsed);
-        currentFiles = generateMcpProject(parsed);
-        currentSlug = parsed.slug;
+        currentParsed = parsed;
+        currentAudit = audit;
+        if (resetSelection || selectedNames.size === 0) {
+          selectedNames = new Set(parsed.operations.map((o) => o.toolName));
+        }
 
         errBanner.hidden = true;
-        outMeta.textContent = `${parsed.title} · ${parsed.operations.length} MCP Tools`;
-        scoreNum.textContent = String(audit.score);
-        scoreNum.style.color = audit.score >= 85 ? "var(--ok)" : audit.score >= 65 ? "var(--gold)" : "var(--bad)";
-        scoreGrade.textContent = audit.grade;
+        $("scoreNum").textContent = String(audit.score);
+        $("scoreNum").style.color = audit.score >= 85 ? "var(--ok)" : audit.score >= 65 ? "var(--gold)" : "var(--bad)";
+        $("scoreGrade").textContent = audit.grade;
 
-        checksGrid.innerHTML = audit.checks.map((c) => {
+        $("checksGrid").innerHTML = audit.checks.map((c) => {
           const pct = Math.round((c.score / c.max) * 100);
           return `<div class="check-row" title="${c.detail}"><span>${c.label}</span><div class="check-track"><div class="check-fill" style="width:${pct}%"></div></div><span class="check-pts">${c.score}/${c.max}</span></div>`;
         }).join("");
 
         if (audit.issues.length > 0) {
-          issuesList.innerHTML = audit.issues.map((i) => `<li>${i}</li>`).join("");
-          issuesBox.hidden = false;
+          $("issuesList").innerHTML = audit.issues.map((i) => `<li>${i}</li>`).join("");
+          $("issuesBox").hidden = false;
         } else {
-          issuesBox.hidden = true;
+          $("issuesBox").hidden = true;
         }
 
-        renderFileTabs();
+        const epList = $("epList");
+        epList.innerHTML = "";
+        parsed.operations.forEach((op) => {
+          const label = document.createElement("label");
+          label.className = "ep-chip";
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = selectedNames.has(op.toolName);
+          cb.addEventListener("change", () => {
+            if (cb.checked) selectedNames.add(op.toolName);
+            else if (selectedNames.size > 1) selectedNames.delete(op.toolName);
+            else { cb.checked = true; return; }
+            regenerateOutput();
+          });
+          const tag = document.createElement("span");
+          tag.className = `method-tag ${op.method}`;
+          tag.textContent = op.method;
+          label.appendChild(cb);
+          label.appendChild(tag);
+          label.appendChild(document.createTextNode(op.toolName));
+          epList.appendChild(label);
+        });
+        $("epBar").hidden = false;
+        regenerateOutput();
       } catch (err) {
         errBanner.textContent = err.message;
         errBanner.hidden = false;
@@ -458,54 +560,80 @@
       btn.addEventListener("click", () => {
         document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
-        specInput.value = JSON.stringify(PRESETS[btn.dataset.preset], null, 2);
-        compile();
+        specInput.value = PRESETS[btn.dataset.preset];
+        compile(true);
       });
     });
 
-    specInput.addEventListener("input", compile);
+    specInput.addEventListener("input", () => compile(true));
 
-    document.getElementById("btnLoadUrl").addEventListener("click", async () => {
-      const url = document.getElementById("urlInput").value.trim();
+    function loadFile(file) {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        specInput.value = String(reader.result || "");
+        compile(true);
+      };
+      reader.readAsText(file);
+    }
+
+    $("fileInput").addEventListener("change", (e) => loadFile(e.target.files[0]));
+    inputPanel.addEventListener("dragover", (e) => { e.preventDefault(); inputPanel.classList.add("dragover"); });
+    inputPanel.addEventListener("dragleave", () => inputPanel.classList.remove("dragover"));
+    inputPanel.addEventListener("drop", (e) => {
+      e.preventDefault();
+      inputPanel.classList.remove("dragover");
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+        loadFile(e.dataTransfer.files[0]);
+      }
+    });
+
+    $("btnLoadUrl").addEventListener("click", async () => {
+      const url = $("urlInput").value.trim();
       if (!url) return;
       errBanner.hidden = true;
       try {
         const res = await fetch(url);
         if (!res.ok) throw new Error(`HTTP ${res.status} fetching spec URL.`);
-        const text = await res.text();
-        specInput.value = text;
-        compile();
+        specInput.value = await res.text();
+        compile(true);
       } catch (err) {
         errBanner.textContent = `Could not fetch URL (CORS may block remote specs): ${err.message}`;
         errBanner.hidden = false;
       }
     });
 
-    document.getElementById("btnCopyTs").addEventListener("click", async (e) => {
-      const ts = currentFiles["src/index.ts"];
-      if (!ts) return;
-      await navigator.clipboard.writeText(ts);
-      const orig = e.target.textContent;
-      e.target.textContent = "Copied!";
-      setTimeout(() => { e.target.textContent = orig; }, 1400);
+    async function flashCopy(btn, text) {
+      await navigator.clipboard.writeText(text);
+      const orig = btn.textContent;
+      btn.textContent = "Copied!";
+      setTimeout(() => { btn.textContent = orig; }, 1400);
+    }
+
+    $("btnCopyTs").addEventListener("click", (e) => {
+      if (currentFiles["src/index.ts"]) flashCopy(e.target, currentFiles["src/index.ts"]);
     });
 
-    document.getElementById("btnDownloadZip").addEventListener("click", () => {
-      if (!Object.keys(currentFiles).length) return;
+    $("btnCopyAudit").addEventListener("click", (e) => {
+      if (currentParsed && currentAudit) flashCopy(e.target, generateAuditMarkdown(currentParsed, currentAudit));
+    });
+
+    $("btnDownloadZip").addEventListener("click", () => {
+      if (!Object.keys(currentFiles).length || !currentParsed) return;
       const zipBytes = buildZipUint8Array(currentFiles);
       const blob = new Blob([zipBytes], { type: "application/zip" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${currentSlug}-mcp-server.zip`;
+      a.download = `${currentParsed.slug}-mcp-server.zip`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
     });
 
-    specInput.value = JSON.stringify(PRESETS.billing, null, 2);
-    compile();
+    specInput.value = PRESETS.billing;
+    compile(true);
   </script>
 </body>
 </html>
